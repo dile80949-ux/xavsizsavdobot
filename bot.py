@@ -161,6 +161,7 @@ class CreateDealFSM(StatesGroup):
     title = State()
     seller = State()
     amount = State()
+    fee_payer = State()
     group_link = State()
 
 class SOSFSM(StatesGroup):
@@ -199,6 +200,85 @@ class AdminFSM(StatesGroup):
     ai_chat = State()
     reply_ticket_id = State()
     reply_ticket_text = State()
+    upload_full_backup = State()
+    change_custom_emoji = State()
+    set_custom_emoji_slot = State()
+
+# ============================ 3b. QIMIRLAYDIGAN EMOJI VA AQLLI KOMISSIYA ============================
+EMOJI_SLOTS = {
+    "🛡": "Kafolat / Bosh menyu",
+    "🤝": "Yangi savdo / Bitim",
+    "💳": "To'lov / Karta",
+    "✅": "Tasdiqlash / Muvaffaqiyat",
+    "⚠️": "Ogohlantirish / Diqqat",
+    "🚨": "Shikoyat / Firibgar",
+    "👥": "Referal / Do'stlar",
+    "💸": "Pul yechish / Balans",
+    "📜": "Tarix / Loglar",
+    "🆘": "SOS / Yordam",
+    "👑": "Admin Panel",
+    "🎁": "Sovg'a / Bonus",
+    "📦": "Mahsulot / Tovar"
+}
+
+_EMOJI_CACHE: Dict[str, str] = {}
+
+def clear_emoji_cache():
+    """Emoji keshini tozalash (sozlamalar o'zgarganda darhol yangilanishi uchun)."""
+    _EMOJI_CACHE.clear()
+
+def E(default_emoji: str) -> str:
+    """Ikonkani dinamik Custom Telegram Emojiga almashtiruvchi markaziy funksiya."""
+    if default_emoji in _EMOJI_CACHE:
+        return _EMOJI_CACHE[default_emoji]
+    cid = db.get_setting(f"custom_emoji_{default_emoji}", "")
+    if cid and str(cid).strip():
+        clean_cid = str(cid).strip()
+        rendered = f'<tg-emoji emoji-id="{clean_cid}">{default_emoji}</tg-emoji>'
+    else:
+        rendered = default_emoji
+    _EMOJI_CACHE[default_emoji] = rendered
+    return rendered
+
+render_emoji = E
+
+def get_custom_emoji(setting_key: str = "custom_anim_emoji", default_id: str = "6046154264353442824", fallback: str = "🌟") -> str:
+    """Telegram Custom (qimirlaydigan) emojini dinamik HTML formatda qaytaradi."""
+    eid = db.get_setting(setting_key, default_id)
+    fb = db.get_setting(f"{setting_key}_fb", fallback)
+    if eid and eid.strip():
+        clean_id = eid.strip()
+        if "<tg-emoji" in clean_id:
+            return clean_id
+        return f'<tg-emoji emoji-id="{clean_id}">{fb}</tg-emoji>'
+    return fb
+
+def calculate_fee_for_user(amount: int, completed_deals: int) -> Tuple[int, int, str]:
+    """
+    (fee_pct, fee, badge_text) qaytaradi.
+    1-savdo: 0% (MUTLAQO BEPUL!)
+    Pog'onali:
+      1 000 – 50 000: 5%
+      50 001 – 300 000: 4%
+      > 300 000: 3%
+    """
+    if completed_deals == 0:
+        return 0, 0, "🎁 <b>1-savdongiz uchun komissiya: 0% (MUTLAQO BEPUL!)</b>"
+
+    comm_mode = db.get_setting("commission_mode", "tiered")
+    if comm_mode == "fixed":
+        pct = int(db.get_setting("commission_percent", "5"))
+        fee = int(amount * pct / 100)
+        return pct, fee, f"💼 <b>Qat'iy komissiya: {pct}%</b>"
+
+    if amount <= 50000:
+        pct = 5
+    elif amount <= 300000:
+        pct = 4
+    else:
+        pct = 3
+    fee = int(amount * pct / 100)
+    return pct, fee, f"📊 <b>Pog'onali komissiya ({fmt(amount)} so'm uchun): {pct}%</b>"
 
 # ============================ 4. TOLOVAPI.UZ INTEGRATSIYASI ============================
 _active_checking_deals = set()
@@ -543,10 +623,10 @@ async def activate_paid_deal(deal_id: str, edit_call: Optional[CallbackQuery] = 
                 pass
 
         text = (
-            f"✅ <b>TO'LOV MUVAFFAQIYATLI QABUL QILINDI! (#{d_id})</b>\n"
+            f"{E('✅')} <b>TO'LOV MUVAFFAQIYATLI QABUL QILINDI! (#{d_id})</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"💵 <b>To'langan summa:</b> <b>{fmt(total)} so'm</b> (Muzlatildi 🔒)\n"
-            f"📦 <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n\n"
+            f"{E('📦')} <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n\n"
             f"Endi meni guruhingizga qo'shishingiz va menga <b>ADMIN HUQUQINI</b> berishingiz kerak.\n\n"
             f"👉 <b>Menga guruhingizning taklif havolasini (linkini) yuboring:</b>\n"
             f"<i>(Masalan: https://t.me/+xxxxxx yoki https://t.me/guruh_nomi)</i>"
@@ -562,10 +642,10 @@ async def activate_paid_deal(deal_id: str, edit_call: Optional[CallbackQuery] = 
         bot_info = await bot.get_me()
         invite_link = f"https://t.me/{bot_info.username}?start=deal_{d_id}"
         text = (
-            f"✅ <b>TO'LOV MUVAFFAQIYATLI QABUL QILINDI VA MUZLATILDI! (#{d_id})</b>\n"
+            f"{E('✅')} <b>TO'LOV MUVAFFAQIYATLI QABUL QILINDI VA MUZLATILDI! (#{d_id})</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"💵 <b>To'langan summa:</b> <b>{fmt(total)} so'm</b> (Kafil hisobida xavfsiz muzlatildi 🔒)\n"
-            f"📦 <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n\n"
+            f"{E('📦')} <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n\n"
             f"Endi sotuvchi @{esc_html(seller_tag)} ga quyidagi ulanish havolasini yuboring:\n"
             f"👉 <code>{invite_link}</code>\n"
             f"<i>(Havola ustiga bosing — avtomatik nusxalanadi!)</i>\n\n"
@@ -827,6 +907,42 @@ async def channel_autopost_loop():
         except Exception as exc:
             logger.error(f"channel_autopost_loop xatosi: {exc}")
 
+async def daily_admin_backup_loop():
+    """Har 24 soatda adminlarga to'liq tizim zaxira nusxasini yuboruvchi fon vazifasi."""
+    while True:
+        try:
+            await asyncio.sleep(86400)
+            now_dt = datetime.now(TZ)
+            now_str = now_dt.strftime("%Y-%m-%d_%H-%M-%S")
+            backup_bytes = db.export_full_system_backup_json()
+            doc = BufferedInputFile(backup_bytes, filename=f"system_full_backup_{now_str}.json")
+
+            total_u = db.q("SELECT COUNT(*) c FROM users", one=True)["c"]
+            total_d = db.q("SELECT COUNT(*) c FROM deals", one=True)["c"]
+            total_ch = db.q("SELECT COUNT(*) c FROM user_channels WHERE is_active=1", one=True)["c"]
+            caption = (
+                f"🗄 <b>KUNLIK AVTOMATIK TIZIM ZAXIRASI</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"📅 <b>Sana va vaqt:</b> <code>{now_dt.strftime('%d.%m.%Y %H:%M:%S')}</code>\n"
+                f"👥 <b>Foydalanuvchilar:</b> {total_u} ta\n"
+                f"📦 <b>Bitimlar:</b> {total_d} ta\n"
+                f"📢 <b>Ulangan kanallar:</b> {total_ch} ta\n"
+                f"💾 <b>Hajmi:</b> {len(backup_bytes)} bayt\n\n"
+                f"⚠️ <i>Render yangilanganda yoki ma'lumotlar o'chganda, ushbu faylni "
+                f"Admin Panel -> «📤 To'liq Zaxirani Tiklash» orqali yuklab barcha jadvallarni qayta tiklashingiz mumkin.</i>"
+            )
+            for a_id in ADMIN_IDS:
+                try:
+                    await bot.send_document(a_id, document=doc, caption=caption)
+                except Exception as e:
+                    logger.warning(f"Kunlik zaxira nusxani adminga ({a_id}) yuborib bo'lmadi: {e}")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"daily_admin_backup_loop xatosi: {e}")
+            await asyncio.sleep(60)
+
+
 # ============================ 7. BUYRUQLAR VA BEKOR QILISH ============================
 @router.message(StateFilter("*"), Command("cancel"))
 @router.message(StateFilter("*"), F.text.contains("Bekor") | F.text.contains("𝗕𝗲𝗸𝗼𝗿") | F.text.startswith("❌"))
@@ -963,14 +1079,14 @@ async def start_cmd(msg: Message, state: FSMContext):
 
     ref_reward_now = db.get_setting("referral_reward_amount", "100")
     text = (
-        f"🛡 <b>KAFOLATLI SAVDO (ESCROW / GARANT) TIZIMI</b>\n"
+        f"{E('🛡')} <b>KAFOLATLI SAVDO (ESCROW / GARANT) TIZIMI</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"👋 <b>Assalomu alaykum, {esc_html(full_name)}!</b>\n\n"
         f"Bu yerda siz har qanday <b>Telegram kanal</b>, <b>akkaunt</b>, <b>kodlar</b> yoki <b>onlayn xizmatlarni</b> 100% ishonchli va kafolatlangan holatda xavfsiz sotib olishingiz yoki sotishingiz mumkin.\n\n"
         f"💎 <b>BOT IMTIYOZLARI VA QULAYLIKLARI:</b>\n"
-        f"├ 🎁 <b>1-savdongiz:</b> <b>MUTLAQO BEPUL (0% komissiya)</b>\n"
+        f"├ {E('🎁')} <b>1-savdongiz:</b> <b>MUTLAQO BEPUL (0% komissiya)</b>\n"
         f"├ 🤖 <b>AI Qorovul:</b> <b>Gemini 2.5 Flash intellekti nazoratida</b>\n"
-        f"├ 👥 <b>Referal tizimi:</b> <b>Do'stlaringiz uchun har safar +{fmt(ref_reward_now)} so'm</b>\n"
+        f"├ {E('👥')} <b>Referal tizimi:</b> <b>Do'stlaringiz uchun har safar +{fmt(ref_reward_now)} so'm</b>\n"
         f"└ ⚡️ <b>Tezkor to'lovlar:</b> <b>TolovAPI.uz orqali to'liq avtomatlashgan</b>\n\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"👇 <b>Quyidagi menyudan kerakli bo'limni tanlang:</b>"
@@ -1128,14 +1244,14 @@ async def history_handler(msg: Message, state: FSMContext):
         )
         return
 
-    text = "📜 <b>SIZNING SAVDOLARINGIZNING TO'LIQ TARIXI:</b>\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+    text = f"{E('📜')} <b>SIZNING SAVDOLARINGIZNING TO'LIQ TARIXI:</b>\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
     kb = []
     status_uz = {
-        "created": "🆕 Yaratildi",
-        "waiting_payment": "💳 To'lov kutilmoqda",
+        "created": f"🆕 Yaratildi",
+        "waiting_payment": f"{E('💳')} To'lov kutilmoqda",
         "in_trade": "🔒 Muzlatilgan (Topshirilmoqda)",
-        "completed": "✅ Muvaffaqiyatli yakunlandi",
-        "dispute": "🚨 Nizoli / Shikoyat holatida",
+        "completed": f"{E('✅')} Muvaffaqiyatli yakunlandi",
+        "dispute": f"{E('🚨')} Nizoli / Shikoyat holatida",
         "cancelled": "❌ Bekor qilindi",
         "refunded": "↩️ Pul qaytarildi"
     }
@@ -1145,7 +1261,7 @@ async def history_handler(msg: Message, state: FSMContext):
         created_date = (d["created_at"] or "")[:16].replace("T", " ")
         text += (
             f"🔹 <b>Bitim ID:</b> <code>#{d['deal_id']}</code> | <b>{st}</b>\n"
-            f"├ 📦 <b>Tovar:</b> <b>{esc_html(d['title'])}</b>\n"
+            f"├ {E('📦')} <b>Tovar:</b> <b>{esc_html(d['title'])}</b>\n"
             f"├ 💵 <b>Summa:</b> <b>{fmt(d['amount'])} so'm</b> ({role})\n"
             f"└ 📅 <b>Sana:</b> <b>{created_date}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -1309,15 +1425,15 @@ async def process_deal_comp_reason(msg: Message, state: FSMContext):
 async def sos_menu_handler(msg: Message, state: FSMContext):
     await state.clear()
     text = (
-        "🆘 <b>XAVFSIZLIK VA TEZKOR YORDAM MARKAZI</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "Assalomu alaykum! Sizga yordam berishdan mamnunmiz 🛡.\n\n"
-        "<b>Biz qanday xizmatlarni taqdim etamiz?</b>\n"
-        "├ 🤖 <b>Gemini 2.5 Flash AI:</b> <b>24/7 rejimida har qanday savolingizga javob beradi</b>\n"
-        "├ 🚨 <b>Firibgarlik arizasi:</b> <b>Aldov holatlarida tekshiruv boshlaydi</b>\n"
-        "└ 👨‍💼 <b>Garant Admin:</b> <b>Insoniy professional yordam ko'rsatadi</b>\n\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "👇 <b>Quyidagi xizmat turidan birini tanlang:</b>"
+        f"{E('🆘')} <b>XAVFSIZLIK VA TEZKOR YORDAM MARKAZI</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Assalomu alaykum! Sizga yordam berishdan mamnunmiz {E('🛡')}.\n\n"
+        f"<b>Biz qanday xizmatlarni taqdim etamiz?</b>\n"
+        f"├ 🤖 <b>Gemini 2.5 Flash AI:</b> <b>24/7 rejimida har qanday savolingizga javob beradi</b>\n"
+        f"├ {E('🚨')} <b>Firibgarlik arizasi:</b> <b>Aldov holatlarida tekshiruv boshlaydi</b>\n"
+        f"└ 👨‍💼 <b>Garant Admin:</b> <b>Insoniy professional yordam ko'rsatadi</b>\n\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👇 <b>Quyidagi xizmat turidan birini tanlang:</b>"
     )
     kb = [
         [InlineKeyboardButton(text="💬 𝗚𝗲𝗺𝗶𝗻𝗶 𝗔𝗜 𝗯𝗶𝗹𝗮𝗻 𝘀𝗮𝘃𝗼𝗹-𝗷𝗮𝘃𝗼𝗯", callback_data="sos_ask_ai")],
@@ -1580,11 +1696,11 @@ async def referral_menu_handler(msg: Message, state: FSMContext):
     ref_reward = db.get_setting("referral_reward_amount", "100")
 
     text = (
-        f"👥 <b>REFERAL DASTURI VA DAROMAD TIZIMI</b>\n"
+        f"{E('👥')} <b>REFERAL DASTURI VA DAROMAD TIZIMI</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 <b>Sizning balansingiz:</b> <b>{fmt(ref_bal)} so'm</b>\n\n"
         f"Kerakli yo'nalishni tanlang:\n\n"
-        f"1️⃣ <b>👤 Odam qo'shish (Botga):</b>\n"
+        f"1️⃣ <b>{E('👥')} Odam qo'shish (Botga):</b>\n"
         f"Do'stlaringizga shaxsiy referal havolangizni tarqatib, har bir do'stingiz uchun <b>+{fmt(ref_reward)} so'm</b> ishlang.\n\n"
         f"2️⃣ <b>📢 Kanaldan botga odam qo'shish:</b>\n"
         f"O'z Telegram kanalingizga botni admin qilib ulang. Bot har 1 soatda sizning kanalingizga shaxsiy referal havolangiz bilan reklama posti yuborib turadi va kanalingiz a'zolaridan avtomatik daromad olasiz!\n"
@@ -1607,11 +1723,11 @@ async def ref_back_main_cb(call: CallbackQuery, state: FSMContext):
     ref_bal = u["referral_balance"] if u else 0
     ref_reward = db.get_setting("referral_reward_amount", "100")
     text = (
-        f"👥 <b>REFERAL DASTURI VA DAROMAD TIZIMI</b>\n"
+        f"{E('👥')} <b>REFERAL DASTURI VA DAROMAD TIZIMI</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 <b>Sizning balansingiz:</b> <b>{fmt(ref_bal)} so'm</b>\n\n"
         f"Kerakli yo'nalishni tanlang:\n\n"
-        f"1️⃣ <b>👤 Odam qo'shish (Botga):</b>\n"
+        f"1️⃣ <b>{E('👥')} Odam qo'shish (Botga):</b>\n"
         f"Do'stlaringizga shaxsiy referal havolangizni tarqatib, har bir do'stingiz uchun <b>+{fmt(ref_reward)} so'm</b> ishlang.\n\n"
         f"2️⃣ <b>📢 Kanaldan botga odam qo'shish:</b>\n"
         f"O'z Telegram kanalingizga botni admin qilib ulang. Bot har 1 soatda sizning kanalingizga shaxsiy referal havolangiz bilan reklama posti yuborib turadi va kanalingiz a'zolaridan avtomatik daromad olasiz!\n"
@@ -1998,7 +2114,7 @@ async def create_deal_menu_handler(msg: Message, state: FSMContext):
     active = db.q("SELECT * FROM deals WHERE buyer_id=? AND status='waiting_payment'", (uid,), one=True)
     if active:
         await msg.answer(
-            f"⚠️ <b>Sizda to'lov kutilayotgan bitim mavjud:</b> <code>#{active['deal_id']}</code>.\n\n"
+            f"{E('⚠️')} <b>Sizda to'lov kutilayotgan bitim mavjud:</b> <code>#{active['deal_id']}</code>.\n\n"
             f"Avval ushbu bitimni yakunlang yoki bekor qiling:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="❌ 𝗨𝘀𝗵𝗯𝘂 𝗯𝗶𝘁𝗶𝗺𝗻𝗶 𝗯𝗲𝗸𝗼𝗿 𝗾𝗶𝗹𝗶𝘀𝗵", callback_data=f"cancel_deal:{active['deal_id']}")]
@@ -2007,18 +2123,18 @@ async def create_deal_menu_handler(msg: Message, state: FSMContext):
         return
 
     text = (
-        "🤝 <b>YANGI KAFOLATLI SAVDO BOSHQARUVI</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "Savdo jarayonini qaysi xavfsiz rejimda o'tkazmoqchisiz?\n\n"
-        "1️⃣ <b>👥 AI YORDAMIDA GURUHDA:</b>\n"
-        "├ Bot va <b>Gemini 2.5 Flash AI</b> qorovuli guruhingizga qo'shiladi;\n"
-        "├ Guruhdagi barcha kelishuvlar, xabarlar va arizalar avtomatik nazorat qilinadi;\n"
-        "└ Nojo'ya so'kinish va firibgarlik harakatlari zudlik bilan bartaraf etiladi.\n\n"
-        "2️⃣ <b>🤖 BOTNING O'ZIDA (MAXFIY CHAT):</b>\n"
-        "├ Savdo to'g'ridan-to'g'ri bot ichidagi xavfsiz shifrlangan chatda o'tkaziladi;\n"
-        "└ Xaridor va sotuvchi to'liq anonim va kafolatlangan holda muloqot qiladi.\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "👇 <b>O'zingizga qulay rejimni tanlang:</b>"
+        f"{E('🤝')} <b>YANGI KAFOLATLI SAVDO BOSHQARUVI</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Savdo jarayonini qaysi xavfsiz rejimda o'tkazmoqchisiz?\n\n"
+        f"1️⃣ <b>{E('👥')} AI YORDAMIDA GURUHDA:</b>\n"
+        f"├ Bot va <b>Gemini 2.5 Flash AI</b> qorovuli guruhingizga qo'shiladi;\n"
+        f"├ Guruhdagi barcha kelishuvlar, xabarlar va arizalar avtomatik nazorat qilinadi;\n"
+        f"└ Nojo'ya so'kinish va firibgarlik harakatlari zudlik bilan bartaraf etiladi.\n\n"
+        f"2️⃣ <b>🤖 BOTNING O'ZIDA (MAXFIY CHAT):</b>\n"
+        f"├ Savdo to'g'ridan-to'g'ri bot ichidagi xavfsiz shifrlangan chatda o'tkaziladi;\n"
+        f"└ Xaridor va sotuvchi to'liq anonim va kafolatlangan holda muloqot qiladi.\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👇 <b>O'zingizga qulay rejimni tanlang:</b>"
     )
     kb = [
         [InlineKeyboardButton(text="👥 𝗔𝗜 𝘆𝗼𝗿𝗱𝗮𝗺𝗶𝗱𝗮 𝗴𝘂𝗿𝘂𝗵𝗱𝗮", callback_data="deal_mode_group")],
@@ -2089,12 +2205,23 @@ async def process_deal_seller(msg: Message, state: FSMContext):
     await state.update_data(seller_username=clean_seller)
     await state.set_state(CreateDealFSM.amount)
 
-    comm_pct = int(db.get_setting("commission_percent", 10))
+    buyer = db.get_user(msg.from_user.id)
+    b_completed = buyer.get("completed_deals", 0) if buyer else 0
+    if b_completed == 0:
+        comm_hint = "🎁 <b>Sizning 1-savdongiz uchun komissiya: 0% (MUTLAQO BEPUL!)</b>"
+    else:
+        comm_mode = db.get_setting("commission_mode", "tiered")
+        if comm_mode == "tiered":
+            comm_hint = "📊 <b>Pog'onali komissiya:</b> 50k gacha — 5%, 300k gacha — 4%, 300k dan yuqori — 3%"
+        else:
+            comm_pct = int(db.get_setting("commission_percent", 5))
+            comm_hint = f"💼 Komissiya: {comm_pct}%"
+
     await msg.answer(
         f"Sotuvchi: <b>@{esc_html(clean_seller)}</b> (Xavfsiz ✅)\n\n"
         f"💵 <b>To'lov summasini kiriting (so'mda):</b>\n"
         f"<i>(Eng kam summa: 1 000 so'm, eng ko'p summa: 5 000 000 so'm)</i>\n\n"
-        f"ℹ️ Xizmat komissiyasi: {comm_pct}%"
+        f"ℹ️ {comm_hint}"
     )
 
 @router.message(CreateDealFSM.amount)
@@ -2114,16 +2241,94 @@ async def process_deal_amount(msg: Message, state: FSMContext):
         return
 
     amount = clean_amount
+    uid = msg.from_user.id
+    buyer = db.get_user(uid)
+    completed_deals = buyer.get("completed_deals", 0) if buyer else 0
+
+    fee_pct, fee, badge_msg = calculate_fee_for_user(amount, completed_deals)
 
     data = await state.get_data()
-    title = data["deal_title"]
-    seller_tag = data["seller_username"]
-    mode = data["trade_mode"]
-    uid = msg.from_user.id
+    title = data.get("deal_title", "Mahsulot")
+    seller_tag = data.get("seller_username", "")
 
-    comm_pct = int(db.get_setting("commission_percent", 10))
-    fee = int(amount * comm_pct / 100)
-    total_to_pay = amount + fee
+    await state.update_data(
+        deal_amount=amount,
+        fee=fee,
+        fee_pct=fee_pct,
+        is_first_deal=(completed_deals == 0)
+    )
+    await state.set_state(CreateDealFSM.fee_payer)
+
+    half_fee = int(fee / 2)
+    payer_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛒 Xaridor to'laydi (100%)", callback_data="deal_fee_payer:buyer")],
+        [InlineKeyboardButton(text="💼 Sotuvchi to'laydi (100% — sotuvchi oladigan summadan ayriladi)", callback_data="deal_fee_payer:seller")],
+        [InlineKeyboardButton(text="🤝 Teng bo'lishish (50% / 50%)", callback_data="deal_fee_payer:half")],
+        [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_fsm")]
+    ])
+
+    if completed_deals == 0:
+        fee_info_text = (
+            f"{E('🎁')} <b>TABRIKLAYMIZ! BU SIZNING 1-SAVDONGIZ!</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{E('📦')} <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n"
+            f"👤 <b>Sotuvchi:</b> @{esc_html(seller_tag)}\n"
+            f"💵 <b>Kelishilgan summa:</b> <b>{fmt(amount)} so'm</b>\n"
+            f"{E('🎁')} <b>1-savdongiz uchun komissiya: 0% (MUTLAQO BEPUL!)</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"Savdoni tasdiqlash va to'lov hisobini ochish uchun quyidagi tugmalardan birini bosing:"
+        )
+    else:
+        fee_info_text = (
+            f"💼 <b>KOMISSIYANI KIM TO'LASHINI TANLANG:</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{E('📦')} <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n"
+            f"👤 <b>Sotuvchi:</b> @{esc_html(seller_tag)}\n"
+            f"💵 <b>Savdo summasi:</b> <b>{fmt(amount)} so'm</b>\n"
+            f"{badge_msg}\n"
+            f"💼 <b>Umumiy kafil komissiyasi:</b> <b>{fmt(fee)} so'm</b> ({fee_pct}%)\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"Kim to'lashini tanlang:\n\n"
+            f"• <b>🛒 Xaridor to'laydi (100%):</b>\n"
+            f"  └ Xaridor to'laydi: <b>{fmt(amount + fee)} so'm</b> | Sotuvchi oladi: <b>{fmt(amount)} so'm</b>\n\n"
+            f"• <b>💼 Sotuvchi to'laydi (100%):</b>\n"
+            f"  └ Xaridor to'laydi: <b>{fmt(amount)} so'm</b> | Sotuvchi oladi: <b>{fmt(amount - fee)} so'm</b>\n\n"
+            f"• <b>🤝 Teng bo'lishish (50% / 50%):</b>\n"
+            f"  └ Xaridor to'laydi: <b>{fmt(amount + half_fee)} so'm</b> | Sotuvchi oladi: <b>{fmt(amount - (fee - half_fee))} so'm</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👇 <i>Davom etish uchun kerakli variantni tanlang:</i>"
+        )
+
+    await msg.answer(fee_info_text, reply_markup=payer_kb)
+
+@router.callback_query(CreateDealFSM.fee_payer, F.data.startswith("deal_fee_payer:"))
+async def process_deal_fee_payer(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    payer = call.data.split(":")[1]
+    data = await state.get_data()
+
+    amount = int(data.get("deal_amount", 0))
+    fee = int(data.get("fee", 0))
+    fee_pct = int(data.get("fee_pct", 0))
+    title = data.get("deal_title", "Mahsulot")
+    seller_tag = data.get("seller_username", "")
+    mode = data.get("trade_mode", "bot")
+    uid = call.from_user.id
+
+    if payer == "seller":
+        total_to_pay = amount
+        net_to_seller = max(0, amount - fee)
+        payer_label = "Sotuvchi to'laydi (100%)"
+    elif payer == "half":
+        half_fee = int(fee / 2)
+        total_to_pay = amount + half_fee
+        net_to_seller = max(0, amount - (fee - half_fee))
+        payer_label = "Teng bo'lishiladi (50% / 50%)"
+    else:
+        payer = "buyer"
+        total_to_pay = amount + fee
+        net_to_seller = amount
+        payer_label = "Xaridor to'laydi (100%)"
 
     deal_id = generate_deal_id()
     pay_res = await create_payment_async(total_to_pay, order_id=deal_id, user_id=uid)
@@ -2137,10 +2342,9 @@ async def process_deal_amount(msg: Message, state: FSMContext):
         payment_id = pay_res.get("payment_id")
         exact_amount = int(pay_res.get("amount", total_to_pay))
     else:
-        await msg.answer(
-            "⚠️ <b>To'lov tizimida vaqtinchalik uzilish yuz berdi.</b>\n"
-            "Iltimos, 1 daqiqadan so'ng qayta urinib ko'ring yoki administrator bilan bog'laning.",
-            reply_markup=main_menu_keyboard(uid)
+        await call.message.edit_text(
+            f"{E('⚠️')} <b>To'lov tizimida vaqtinchalik uzilish yuz berdi.</b>\n"
+            "Iltimos, 1 daqiqadan so'ng qayta urinib ko'ring yoki administrator bilan bog'laning."
         )
         await state.clear()
         return
@@ -2148,14 +2352,15 @@ async def process_deal_amount(msg: Message, state: FSMContext):
     db.create_deal(
         deal_id=deal_id,
         buyer_id=uid,
-        buyer_username=msg.from_user.username or "",
+        buyer_username=call.from_user.username or "",
         seller_username=seller_tag,
         title=title,
         amount=amount,
         fee=fee,
         total_to_pay=exact_amount,
         mode=mode,
-        payment_id=payment_id
+        payment_id=payment_id,
+        fee_payer=payer
     )
 
     await state.clear()
@@ -2163,24 +2368,28 @@ async def process_deal_amount(msg: Message, state: FSMContext):
 
     card_num = format_card((pay_res and pay_res.get("card_number")) or db.get_setting("card_number", DEFAULT_CARD_NUMBER))
     card_own = db.get_setting("card_owner", DEFAULT_CARD_OWNER)
-    fee_label = f"{fmt(fee)} so'm ({comm_pct}%)"
+
+    if fee == 0:
+        fee_line = f"{E('🎁')} <b>0% (1-savdo — MUTLAQO BEPUL!)</b>"
+    else:
+        fee_line = f"<b>{fmt(fee)} so'm ({fee_pct}%) — {payer_label}</b>"
 
     payment_card = (
-        f"💳 <b>KAFOLATLI TO'LOV HISOBI OCHILDI! (#{deal_id})</b>\n"
+        f"{E('💳')} <b>KAFOLATLI TO'LOV HISOBI OCHILDI! (#{deal_id})</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n"
+        f"{E('📦')} <b>Mahsulot:</b> <b>{esc_html(title)}</b>\n"
         f"👤 <b>Sotuvchi:</b> @{esc_html(seller_tag)}\n"
         f"💵 <b>Kelishilgan summa:</b> <b>{fmt(amount)} so'm</b>\n"
-        f"💼 <b>Komissiya ({comm_pct}%):</b> <b>{fee_label}</b>\n"
+        f"💼 <b>Komissiya:</b> {fee_line}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💳 <b>TO'LOV KARTASI:</b>\n"
+        f"{E('💳')} <b>TO'LOV KARTASI:</b>\n"
         f"👉 <code>{card_num}</code>\n"
         f"<i>(Karta ustiga bosing — avtomatik nusxalanadi!)</i>\n"
         f"👤 <b>Qabul qiluvchi:</b> <b>{esc_html(card_own)}</b>\n\n"
         f"💰 <b>O'TKAZILADIGAN ANIQ SUMMA:</b>\n"
         f"👉 <code>{fmt(exact_amount)} so'm</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚠️ <b>DIQQAT! JUDA MUHIM:</b>\n"
+        f"{E('⚠️')} <b>DIQQAT! JUDA MUHIM:</b>\n"
         f"To'lov avtomatik tasdiqlanishi uchun aynan <b>{fmt(exact_amount)} so'm</b> (tiyinigacha aniq) o'tkazing! Kam yoki ortiq to'lasangiz, tizim to'lovni avtomatik tasdiqlay olmaydi.\n\n"
         f"⚡️ <i>To'lov o'tkazilishi bilanoq bot avtomatik aniqlaydi. Agar o'tmasa, quyidagi «✅ To'lov qildim (Tekshirish)» tugmasini bosing (bot 45 soniya davomida faol tekshiradi).</i>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -2191,7 +2400,7 @@ async def process_deal_amount(msg: Message, state: FSMContext):
     kb.append([InlineKeyboardButton(text="✅ To'lov qildim (Tekshirish)", callback_data=f"i_paid:{deal_id}")])
     kb.append([InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"cancel_deal:{deal_id}")])
 
-    await msg.answer(payment_card, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+    await call.message.edit_text(payment_card, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
 @router.callback_query(F.data.startswith("i_paid:"))
 async def i_paid_callback_step(call: CallbackQuery, state: FSMContext):
@@ -2219,30 +2428,49 @@ async def i_paid_callback_step(call: CallbackQuery, state: FSMContext):
         await call.answer("⏳ To'lov tekshirilmoqda, 45 soniya kuting...", show_alert=True)
         return
 
-    _active_checking_deals.add(d_id)
+    # 1. Telegram tugmasi qotib qolmasligi uchun DARHOL call.answer() beramiz:
     try:
-        # 1. Tezkor birinchi tekshiruv (0-soniya)
+        await call.answer("🔍 To'lov tekshirilmoqda...", show_alert=False)
+    except Exception:
+        pass
+
+    _active_checking_deals.add(d_id)
+    status_msg = None
+    try:
+        # 2. Foydalanuvchiga darhol monitoring boshlanganini ko'rsatamiz:
+        try:
+            status_msg = await call.message.answer(
+                f"⏳ <b>TO'LOV TIZIMI TEKSHIRILMOQDA... (#{d_id})</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"Kartangizdan <b>{fmt(deal['total_to_pay'])} so'm</b> o'tkazilgani qidirilmoqda...\n"
+                f"<i>Bank va SMS xabarlari yetib kelishi uchun 45 soniya davomida uzluksiz tekshiriladi. Iltimos, kuting...</i>"
+            )
+        except Exception:
+            status_msg = None
+
+        # 3. Tezkor birinchi tekshiruv (0-soniya)
         chk = await check_payment_status_async(payment_id)
         if chk and chk.get("paid") is True and not chk.get("raw", {}).get("test", False):
-            await call.answer("✅ To'lov muvaffaqiyatli qabul qilindi!", show_alert=True)
+            if status_msg:
+                try:
+                    await status_msg.delete()
+                except Exception:
+                    pass
             await activate_paid_deal(d_id, edit_call=call, state=state)
+            try:
+                await call.message.answer(
+                    f"🎉 <b>TO'LOVINGIZ QABUL QILINDI! (#{d_id})</b>\n\n"
+                    f"To'lov tizimi muvaffaqiyatli tasdiqladi. Mablag' kafil hisobida xavfsiz muzlatildi 🔒."
+                )
+            except Exception:
+                pass
             return
-
-        # 2. Agar hali tushmagan bo'lsa: 45 soniyalik monitoring
-        await call.answer("🔍 To'lov tekshirilmoqda (45 soniya davomida)...", show_alert=False)
-
-        status_msg = await call.message.answer(
-            f"⏳ <b>TO'LOV TIZIMI TEKSHIRILMOQDA... (#{d_id})</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"Kartangizga <b>{fmt(deal['total_to_pay'])} so'm</b> tushgani qidirilmoqda...\n"
-            f"<i>Bank va SMS xabarlari yetib kelishi uchun 45 soniya davomida har 2 soniyada uzluksiz tekshiriladi. Iltimos, kuting...</i>"
-        )
 
         start_time = time.time()
         is_success = False
 
         while (time.time() - start_time) < 45:
-            await asyncio.sleep(2)
+            await asyncio.sleep(3)
             curr = db.get_deal(d_id)
             if curr and curr["status"] != "waiting_payment":
                 is_success = True
@@ -2253,10 +2481,11 @@ async def i_paid_callback_step(call: CallbackQuery, state: FSMContext):
                 is_success = True
                 break
 
-        try:
-            await status_msg.delete()
-        except Exception:
-            pass
+        if status_msg:
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
 
         if is_success:
             await activate_paid_deal(d_id, edit_call=call, state=state)
@@ -2736,16 +2965,16 @@ async def blacklist_menu_handler(msg: Message, state: FSMContext):
     rows = db.get_all_blacklisted(25)
     if not rows:
         await msg.answer(
-            "🛡 <b>FIRIBGARLAR VA MASHENNIKLAR RO'YXATI (BLACKLIST):</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "✅ <b>Hozircha tizimda firibgarlar aniqlanmagan!</b>\n\n"
-            "Kafil bot platformasi barcha savdolarni 100% xavfsiz nazorat qiladi. "
-            "Agar kimdir kelishuvni buzsa, tovar bermasa yoki nojo'ya harakat qilsa, uning hisobi bir umrga ushbu ro'yxatga tushadi.",
+            f"{E('🛡')} <b>FIRIBGARLAR VA MASHENNIKLAR RO'YXATI (BLACKLIST):</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{E('✅')} <b>Hozircha tizimda firibgarlar aniqlanmagan!</b>\n\n"
+            f"Kafil bot platformasi barcha savdolarni 100% xavfsiz nazorat qiladi. "
+            f"Agar kimdir kelishuvni buzsa, tovar bermasa yoki nojo'ya harakat qilsa, uning hisobi bir umrga ushbu ro'yxatga tushadi.",
             reply_markup=main_menu_keyboard(msg.from_user.id)
         )
         return
 
-    text = "🚫 <b>FIRIBGARLAR VA BLOKLANGANLAR RO'YXATI (BLACKLIST):</b>\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+    text = f"{E('🚨')} <b>FIRIBGARLAR VA BLOKLANGANLAR RO'YXATI (BLACKLIST):</b>\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
     for r in rows:
         u_tag = f"@{esc_html(r['username'])}" if r["username"] else "mavjud emas"
         uid_tag = f"<code>{r['user_id']}</code>" if r["user_id"] else "nomalum"
@@ -2757,7 +2986,7 @@ async def blacklist_menu_handler(msg: Message, state: FSMContext):
             f"📅 <b>Bloklangan sana:</b> <b>{date_str}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         )
-    text += "\n⚠️ <b>DIQQAT:</b> <i>Ushbu shaxslar bilan Telegram orqali har qanday savdo qilish qat'iyan xavfli hisoblanadi!</i>"
+    text += f"\n{E('⚠️')} <b>DIQQAT:</b> <i>Ushbu shaxslar bilan Telegram orqali har qanday savdo qilish qat'iyan xavfli hisoblanadi!</i>"
     await msg.answer(text, reply_markup=main_menu_keyboard(msg.from_user.id))
 
 # ============================ 14. 6-TUGMA: 💾 ZAXIRA NUSXA (BACKUP) ============================
@@ -2931,7 +3160,9 @@ async def admin_panel_handler(msg: Message, state: FSMContext):
 
     card = db.get_setting("card_number", DEFAULT_CARD_NUMBER)
     owner = db.get_setting("card_owner", DEFAULT_CARD_OWNER)
-    comm = db.get_setting("commission_percent", "10")
+    comm_mode = db.get_setting("commission_mode", "tiered")
+    comm_val = db.get_setting("commission_percent", "5")
+    comm_display = "Pog'onali (5%/4%/3% - Aqlli)" if comm_mode == "tiered" else f"{comm_val}% (Qat'iy)"
     ref_reward = db.get_setting("referral_reward_amount", "100")
 
     admin_u = db.get_setting("admin_username", "")
@@ -2946,7 +3177,7 @@ async def admin_panel_handler(msg: Message, state: FSMContext):
     proofs_ch = db.get_setting("proofs_channel_link", "") or db.get_setting("proofs_channel_id", "")
     proofs_display = f"<a href='{proofs_ch}'>Ulangan</a>" if proofs_ch.startswith("http") else (f"@{proofs_ch.lstrip('@')}" if proofs_ch.startswith("@") else (proofs_ch if proofs_ch else "Ulanmagan"))
 
-    admin_anim_emoji = '<tg-emoji emoji-id="6046154264353442824">🌟</tg-emoji>'
+    admin_anim_emoji = E('👑')
 
     total_uc = db.q("SELECT COUNT(*) c FROM user_channels WHERE is_active=1", one=True)["c"]
     total_uc_users = db.q("SELECT COUNT(*) c FROM referrals WHERE source_channel_id IS NOT NULL", one=True)["c"]
@@ -2957,17 +3188,17 @@ async def admin_panel_handler(msg: Message, state: FSMContext):
         f"👤 <b>Hozirgi Admin user:</b> <b>{admin_display}</b>\n"
         f"📢 <b>Isbotlar kanali:</b> <b>{proofs_display}</b>\n\n"
         f"📊 <b>TIZIMNING UMUMIY STATISTIKASI:</b>\n"
-        f"├ 👥 <b>Foydalanuvchilar:</b> <b>{total_u} ta</b>\n"
+        f"├ {E('👥')} <b>Foydalanuvchilar:</b> <b>{total_u} ta</b>\n"
         f"├ 📢 <b>Ulangan kanallar:</b> <b>{total_uc} ta</b>\n"
-        f"├ 👥 <b>Kanallardan kirganlar:</b> <b>{total_uc_users} ta</b>\n"
-        f"├ 📦 <b>Jami amalga oshgan bitimlar:</b> <b>{total_d} ta</b>\n"
-        f"├ 🚫 <b>Bloklangan firibgarlar:</b> <b>{black_c} ta</b>\n"
-        f"└ 💸 <b>Kutilayotgan pul yechishlar:</b> <b>{pend_w} ta</b>\n\n"
+        f"├ {E('👥')} <b>Kanallardan kirganlar:</b> <b>{total_uc_users} ta</b>\n"
+        f"├ {E('📦')} <b>Jami amalga oshgan bitimlar:</b> <b>{total_d} ta</b>\n"
+        f"├ {E('🚨')} <b>Bloklangan firibgarlar:</b> <b>{black_c} ta</b>\n"
+        f"└ {E('💸')} <b>Kutilayotgan pul yechishlar:</b> <b>{pend_w} ta</b>\n\n"
         f"💳 <b>MOLIYAVIY SOZLAMALAR:</b>\n"
-        f"├ 💳 <b>Kafil to'lov kartasi:</b> <code>{format_card(card)}</code>\n"
+        f"├ {E('💳')} <b>Kafil to'lov kartasi:</b> <code>{format_card(card)}</code>\n"
         f"├ 👤 <b>Karta egasi:</b> <b>{owner}</b>\n"
-        f"├ 💼 <b>Kafil komissiyasi:</b> <b>{comm}%</b>\n"
-        f"└ 🎁 <b>Referal mukofoti:</b> <b>{fmt(ref_reward)} so'm</b>\n"
+        f"├ 💼 <b>Kafil komissiyasi:</b> <b>{comm_display}</b>\n"
+        f"└ {E('🎁')} <b>Referal mukofoti:</b> <b>{fmt(ref_reward)} so'm</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"⚙️ <b>Kerakli boshqaruv bo'limini tanlang:</b>"
     )
@@ -2984,7 +3215,10 @@ async def admin_panel_handler(msg: Message, state: FSMContext):
          InlineKeyboardButton(text="💼 𝗞𝗼𝗺𝗶𝘀𝘀𝗶𝘆𝗮 𝘀𝗼𝘇𝗹𝗮𝘀𝗵", callback_data="adm_edit_pct")],
         [InlineKeyboardButton(text="🎁 𝗥𝗲𝗳𝗲𝗿𝗮𝗹 𝘀𝘂𝗺𝗺𝗮𝘀𝗶", callback_data="adm_edit_ref_reward"),
          InlineKeyboardButton(text="📢 𝗜𝘀𝗯𝗼𝘁𝗹𝗮𝗿 𝗸𝗮𝗻𝗮𝗹𝗶", callback_data="adm_edit_proofs_channel")],
-        [InlineKeyboardButton(text="👤 𝗔𝗱𝗺𝗶𝗻 𝘂𝘀𝗲𝗿 𝗮𝗹𝗺𝗮𝘀𝗵𝘁𝗶𝗿𝗶𝘀𝗵", callback_data="adm_edit_admin_user")]
+        [InlineKeyboardButton(text="👤 𝗔𝗱𝗺𝗶𝗻 𝘂𝘀𝗲𝗿 𝗮𝗹𝗺𝗮𝘀𝗵𝘁𝗶𝗿𝗶𝘀𝗵", callback_data="adm_edit_admin_user"),
+         InlineKeyboardButton(text="🎭 𝗘𝗺𝗼𝗷𝗶𝗹𝗮𝗿 (𝗜𝗸𝗼𝗻𝗸𝗮𝗹𝗮𝗿)", callback_data="adm_emojis_menu")],
+        [InlineKeyboardButton(text="📥 𝗧𝗼'𝗹𝗶𝗾 𝗭𝗮𝘅𝗶𝗿𝗮 (𝗬𝘂𝗸𝗹𝗮𝗯 𝗼𝗹𝗶𝘀𝗵)", callback_data="adm_full_backup_dl"),
+         InlineKeyboardButton(text="📤 𝗧𝗼'𝗹𝗶𝗾 𝗭𝗮𝘅𝗶𝗿𝗮𝗻𝗶 𝗧𝗶𝗸𝗹𝗮𝘀𝗵", callback_data="adm_full_backup_ul")]
     ]
     admin_video_id = "BAACAgEAAxkBAAEwpF1q_d4QPpxhtyv6sMqMKTNYM-9vKQAC8AQAApD_uUVGP4KdaHkpDz0E"
     try:
@@ -3523,18 +3757,200 @@ async def adm_proc_new_owner(msg: Message, state: FSMContext):
 @router.callback_query(StateFilter("*"), F.data == "adm_edit_pct")
 async def adm_edit_pct_start(call: CallbackQuery, state: FSMContext):
     await call.answer()
-    await state.set_state(AdminFSM.change_commission)
-    await call.message.answer("Yangi komissiya foizini kiriting (masalan: 10):")
+    comm_mode = db.get_setting("commission_mode", "tiered")
+    curr_pct = db.get_setting("commission_percent", "5")
+    mode_text = "📊 Pog'onali (5% / 4% / 3%)" if comm_mode == "tiered" else f"💼 Qat'iy ({curr_pct}%)"
+
+    kb = [
+        [InlineKeyboardButton(text="📊 Pog'onali rejim (5% / 4% / 3%)", callback_data="adm_comm_mode:tiered")],
+        [InlineKeyboardButton(text="💼 Qat'iy foiz belgilash", callback_data="adm_comm_mode:fixed")],
+        [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_fsm")]
+    ]
+    await call.message.answer(
+        f"💼 <b>KOMISSIYA SOZLAMALARI:</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Hozirgi faol rejim: <b>{mode_text}</b>\n\n"
+        f"• <b>📊 Pog'onali rejim (Aqlli):</b>\n"
+        f"  ├ 1-savdo: 0% (MUTLAQO BEPUL! 🎁)\n"
+        f"  ├ 1 000 – 50 000 so'm: <b>5%</b>\n"
+        f"  ├ 50 001 – 300 000 so'm: <b>4%</b>\n"
+        f"  └ 300 000 so'mdan yuqori: <b>3%</b>\n\n"
+        f"• <b>💼 Qat'iy foiz rejimi:</b>\n"
+        f"  └ Barcha savdolar uchun o'zgarmas yagona foiz (masalan: 5% yoki 10%).\n\n"
+        f"Qaysi rejimni faollashtirmoqchisiz?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
+    )
+
+@router.callback_query(StateFilter("*"), F.data.startswith("adm_comm_mode:"))
+async def adm_set_comm_mode_cb(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    mode = call.data.split(":")[1]
+    if mode == "tiered":
+        db.set_setting("commission_mode", "tiered")
+        await call.message.edit_text(
+            "✅ <b>Pog'onali aqlli komissiya tizimi faollashtirildi!</b>\n\n"
+            "• 1-savdo: 0% (MUTLAQO BEPUL)\n"
+            "• 50 000 so'mgacha: 5%\n"
+            "• 300 000 so'mgacha: 4%\n"
+            "• 300 000 so'mdan yuqori: 3%"
+        )
+    else:
+        db.set_setting("commission_mode", "fixed")
+        await state.set_state(AdminFSM.change_commission)
+        await call.message.answer(
+            "Yangi qat'iy komissiya foizini kiriting (masalan: <code>5</code> yoki <code>10</code>):",
+            reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="❌ Bekor qilish")]], resize_keyboard=True)
+        )
 
 @router.message(AdminFSM.change_commission)
 async def adm_proc_new_pct(msg: Message, state: FSMContext):
+    if any(w in (msg.text or "").lower() for w in ["bekor", "cancel"]) or (msg.text and msg.text.startswith("❌")):
+        await state.clear()
+        await msg.answer("Bekor qilindi.", reply_markup=main_menu_keyboard(msg.from_user.id))
+        return
     txt = msg.text.strip()
     if not txt.isdigit():
         await msg.answer("Faqat butun son kiriting:")
         return
     db.set_setting("commission_percent", txt)
+    db.set_setting("commission_mode", "fixed")
     await state.clear()
-    await msg.answer(f"✅ Komissiya foizi {txt}% ga o'zgartirildi.")
+    await msg.answer(f"✅ Qat'iy komissiya foizi {txt}% ga o'zgartirildi va faollashtirildi.", reply_markup=main_menu_keyboard(msg.from_user.id))
+
+# ============================ 16c. EMOJILAR (IKONKALAR) BOSHQARUVI ============================
+@router.callback_query(StateFilter("*"), F.data == "adm_emojis_menu")
+async def adm_emojis_menu_cb(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+    await call.answer()
+
+    kb = []
+    row = []
+    for slot, title in EMOJI_SLOTS.items():
+        custom_id = db.get_setting(f"custom_emoji_{slot}", "")
+        status = "✨" if custom_id else "➖"
+        btn_text = f"{slot} {title} {status}"
+        row.append(InlineKeyboardButton(text=btn_text, callback_data=f"adm_set_emoji:{slot}"))
+        if len(row) == 2:
+            kb.append(row)
+            row = []
+    if row:
+        kb.append(row)
+
+    kb.append([InlineKeyboardButton(text="♻️ Barchasini standart holatga qaytarish", callback_data="adm_reset_all_emojis")])
+    kb.append([InlineKeyboardButton(text="🔙 Admin Panelga qaytish", callback_data="adm_back_to_panel")])
+
+    text = (
+        f"{E('👑')} <b>TELEGRAM QIMIRLAYDIGAN (CUSTOM) EMOJILAR BOSHQARUVI</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Botdagi barcha asosiy bo'lim ikonkalari ro'yxati:\n"
+        f"• ✨ — Qimirlaydigan (Custom) animatsiyali emoji sozlangan\n"
+        f"• ➖ — Standart oddiy Telegram emoji ishlatilmoqda\n\n"
+        f"<i>O'zgartirmoqchi bo'lgan ikonkaning ustiga bosing:</i>"
+    )
+    try:
+        await call.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+    except Exception:
+        await call.message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+@router.callback_query(StateFilter("*"), F.data == "adm_back_to_panel")
+async def adm_back_to_panel_cb(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.clear()
+    await admin_panel_handler(call.message, state)
+
+@router.callback_query(StateFilter("*"), F.data.startswith("adm_set_emoji:"))
+async def adm_set_emoji_slot_cb(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+    await call.answer()
+    slot = call.data.split(":", 1)[1]
+    title = EMOJI_SLOTS.get(slot, "Ikonka")
+    await state.set_state(AdminFSM.set_custom_emoji_slot)
+    await state.update_data(target_emoji_slot=slot)
+
+    current_custom = db.get_setting(f"custom_emoji_{slot}", "")
+    status_str = f"Hozirgi ID: <code>{current_custom}</code>" if current_custom else "Hozirda standart"
+
+    await call.message.answer(
+        f"🎭 <b>{slot} «{title}» IKONKASINI O'ZGARTIRISH</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Hozirgi ko'rinish: {E(slot)} ({status_str})\n\n"
+        f"Ushbu ikonka o'rniga qo'ymoqchi bo'lgan Telegram qimirlaydigan (Premium) yoki oddiy emojini chatga yuboring:\n"
+        f"<i>(Yoki emoji ID raqamini kiriting. Standartga qaytarish uchun <code>/reset</code> deb yozing)</i>\n\n"
+        f"Bekor qilish uchun: ❌ Bekor qilish yoki /cancel",
+        reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="❌ Bekor qilish")]], resize_keyboard=True)
+    )
+
+@router.message(AdminFSM.set_custom_emoji_slot)
+async def adm_proc_set_emoji_slot(msg: Message, state: FSMContext):
+    if any(w in (msg.text or "").lower() for w in ["bekor", "cancel"]) or (msg.text and msg.text.startswith("❌")):
+        await state.clear()
+        await msg.answer("Bekor qilindi.", reply_markup=main_menu_keyboard(msg.from_user.id))
+        return
+
+    data = await state.get_data()
+    slot = data.get("target_emoji_slot", "")
+    if not slot or slot not in EMOJI_SLOTS:
+        await state.clear()
+        await msg.answer("Xatolik: slot topilmadi.", reply_markup=main_menu_keyboard(msg.from_user.id))
+        return
+
+    if msg.text and msg.text.strip().lower() in ("/reset", "reset", "standart"):
+        db.set_setting(f"custom_emoji_{slot}", "")
+        clear_emoji_cache()
+        await state.clear()
+        await msg.answer(
+            f"✅ <b>{slot} «{EMOJI_SLOTS[slot]}» ikonksi standart holatga qaytarildi!</b>",
+            reply_markup=main_menu_keyboard(msg.from_user.id)
+        )
+        return
+
+    custom_id = None
+    if msg.entities:
+        for ent in msg.entities:
+            if ent.type == "custom_emoji" and ent.custom_emoji_id:
+                custom_id = str(ent.custom_emoji_id)
+                break
+
+    if not custom_id and msg.text:
+        txt = msg.text.strip()
+        if txt.isdigit():
+            custom_id = txt
+
+    if not custom_id:
+        await msg.answer("⚠️ Qimirlaydigan emoji yoki to'g'ri emoji ID raqami aniqlanmadi. Iltimos, qaytadan yuboring:")
+        return
+
+    db.set_setting(f"custom_emoji_{slot}", custom_id)
+    clear_emoji_cache()
+    await state.clear()
+
+    preview = f'<tg-emoji emoji-id="{custom_id}">{slot}</tg-emoji>'
+    await msg.answer(
+        f"✅ <b>{slot} «{EMOJI_SLOTS[slot]}» ikonksi muvaffaqiyatli yangilandi!</b>\n\n"
+        f"Yangi ko'rinishi: {preview}\n"
+        f"Emoji ID: <code>{custom_id}</code>\n\n"
+        f"Endi botdagi barcha xabarlarda ushbu qimirlaydigan emoji ko'rsatiladi!",
+        reply_markup=main_menu_keyboard(msg.from_user.id)
+    )
+
+@router.callback_query(StateFilter("*"), F.data == "adm_reset_all_emojis")
+async def adm_reset_all_emojis_cb(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+    await call.answer()
+    for slot in EMOJI_SLOTS:
+        db.set_setting(f"custom_emoji_{slot}", "")
+    clear_emoji_cache()
+    await call.message.edit_text("✅ <b>Barcha emojilar standart holatga qaytarildi!</b>")
+
+@router.callback_query(StateFilter("*"), F.data == "adm_edit_custom_emoji")
+async def adm_edit_custom_emoji_alias(call: CallbackQuery):
+    await adm_emojis_menu_cb(call)
 
 @router.callback_query(StateFilter("*"), F.data == "adm_edit_ref_reward")
 async def adm_edit_ref_reward_cb(call: CallbackQuery, state: FSMContext):
@@ -3704,6 +4120,95 @@ async def adm_proc_change_proofs_channel(msg: Message, state: FSMContext):
             f"❌ <b>Kanal topilmadi yoki xatolik yuz berdi:</b>\n<i>{esc_html(str(e))}</i>\n\n"
             f"Iltimos, manzilni to'g'ri kiritganingizni va bot kanalga admin qilib qo'shilganini tekshirib qaytadan yuboring."
         )
+
+# ============================ 16b. TO'LIQ TIZIM ZAXIRASI VA TIKLASH (ADMIN) ============================
+@router.callback_query(StateFilter("*"), F.data == "adm_full_backup_dl")
+async def adm_full_backup_dl_cb(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+    await call.answer("Zaxira nusxa tayyorlanmoqda...")
+    now_dt = datetime.now(TZ)
+    now_str = now_dt.strftime("%Y-%m-%d_%H-%M-%S")
+    backup_bytes = db.export_full_system_backup_json()
+    doc = BufferedInputFile(backup_bytes, filename=f"system_full_backup_{now_str}.json")
+
+    total_u = db.q("SELECT COUNT(*) c FROM users", one=True)["c"]
+    total_d = db.q("SELECT COUNT(*) c FROM deals", one=True)["c"]
+    total_ch = db.q("SELECT COUNT(*) c FROM user_channels WHERE is_active=1", one=True)["c"]
+
+    caption = (
+        f"📥 <b>TO'LIQ TIZIM ZAXIRA NUSXASI</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📅 <b>Sana:</b> <code>{now_dt.strftime('%d.%m.%Y %H:%M:%S')}</code>\n"
+        f"👥 <b>Foydalanuvchilar:</b> {total_u} ta\n"
+        f"📦 <b>Bitimlar:</b> {total_d} ta\n"
+        f"📢 <b>Ulangan kanallar:</b> {total_ch} ta\n"
+        f"💾 <b>Fayl hajmi:</b> {len(backup_bytes)} bayt\n\n"
+        f"ℹ️ <i>Ushbu faylni saqlab qo'ying. Render deploy yoki qayta ishga tushganda ma'lumotlarni to'liq tiklash uchun foydalaniladi.</i>"
+    )
+    await call.message.answer_document(document=doc, caption=caption)
+
+@router.callback_query(StateFilter("*"), F.data == "adm_full_backup_ul")
+async def adm_full_backup_ul_cb(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+    await call.answer()
+    await state.set_state(AdminFSM.upload_full_backup)
+    await call.message.answer(
+        "📤 <b>TO'LIQ TIZIM ZAXIRASINI TIKLASH</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "Barcha 11 ta jadvalni (barcha foydalanuvchilar, telefon raqamlari, hisoblar, bitimlar, kartalar, sozlamalar va kanallar) tiklash uchun "
+        "avval yuklab olingan <b>.json</b> zaxira faylini shu yerga hujjat (file) sifatida yuboring:\n\n"
+        "<i>Bekor qilish uchun ❌ Bekor qilish tugmasini bosing yoki /cancel yozing.</i>",
+        reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="❌ Bekor qilish")]], resize_keyboard=True)
+    )
+
+@router.message(AdminFSM.upload_full_backup, F.document)
+async def process_full_backup_doc(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    doc = msg.document
+    if not doc.file_name.endswith(".json"):
+        await msg.answer("⚠️ Iltimos, faqat <b>.json</b> kengaytmali to'liq zaxira faylini yuboring:")
+        return
+
+    wait_msg = await msg.answer("⏳ <i>Zaxira fayli qabul qilindi, barcha 11 ta jadval bazaga tiklanmoqda...</i>")
+    try:
+        file_obj = await bot.get_file(doc.file_id)
+        file_bytes = await bot.download_file(file_obj.file_path)
+        raw_data = file_bytes.read()
+        ok, stats = db.import_full_system_backup_json(raw_data)
+        clear_emoji_cache()
+        await state.clear()
+        if ok:
+            stats_text = (
+                f"✅ <b>TO'LIQ TIZIM MUVAFFAQIYATLI TIKLANDI!</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"👥 Foydalanuvchilar: <b>{stats.get('users', 0)} ta</b>\n"
+                f"📦 Bitimlar: <b>{stats.get('deals', 0)} ta</b>\n"
+                f"📢 Ulangan kanallar: <b>{stats.get('user_channels', 0)} ta</b>\n"
+                f"📢 Majburiy kanallar: <b>{stats.get('mandatory_channels', 0)} ta</b>\n"
+                f"⚙️ Tizim sozlamalari: <b>{stats.get('settings', 0)} ta</b>\n"
+                f"🚫 Qora ro'yxat: <b>{stats.get('blacklist', 0)} ta</b>\n"
+                f"⚖️ Shikoyatlar: <b>{stats.get('complaints', 0)} ta</b>\n"
+                f"👥 Referallar: <b>{stats.get('referrals', 0)} ta</b>\n"
+                f"💸 Pul yechishlar: <b>{stats.get('withdrawals', 0)} ta</b>\n"
+                f"💬 Chat xabarlari: <b>{stats.get('deal_messages', 0)} ta</b>\n"
+                f"🎫 Yordam chiptalari: <b>{stats.get('ai_tickets', 0)} ta</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🎉 Barcha ma'lumotlar to'liq o'z joyiga qaytarildi!"
+            )
+            await wait_msg.edit_text(stats_text)
+            await msg.answer("Asosiy menyu:", reply_markup=main_menu_keyboard(msg.from_user.id))
+        else:
+            await wait_msg.edit_text("❌ Zaxira faylini o'qishda yoki tiklashda xatolik yuz berdi. Fayl butunligini tekshiring.")
+            await msg.answer("Asosiy menyu:", reply_markup=main_menu_keyboard(msg.from_user.id))
+    except Exception as e:
+        logger.error(f"Admin full backup import xatosi: {e}")
+        await state.clear()
+        await wait_msg.edit_text(f"❌ Xatolik yuz berdi: {e}")
 
 # ============================ 17. BEKOR QILISH CALLBACK ============================
 @router.callback_query(F.data.startswith("cancel_deal:"))
@@ -3975,6 +4480,7 @@ async def main():
     asyncio.create_task(complaints_auto_expire_loop())
     asyncio.create_task(referral_leave_checker_loop())
     asyncio.create_task(channel_autopost_loop())
+    asyncio.create_task(daily_admin_backup_loop())
     logger.info(f"Kafil / Garant Boti to'liq ishga tushdi! Adminlar: {ADMIN_IDS}")
     while True:
         try:

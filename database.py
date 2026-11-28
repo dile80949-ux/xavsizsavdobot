@@ -1,6 +1,6 @@
 """
 DATABASE.PY - Ma'lumotlar bazasi boshqaruvi (SQLite)
-Barcha 10 ta jadval, tranzaksiyalar, migratsiyalar va yordamchi funksiyalar.
+Barcha 11 ta jadval, tranzaksiyalar, migratsiyalar va yordamchi funksiyalar.
 """
 import sqlite3
 import json
@@ -26,8 +26,9 @@ def q(query: str, args: tuple = (), one: bool = False, commit: bool = False) -> 
             conn.commit()
             return cur.lastrowid
         if one:
-            return cur.fetchone()
-        return cur.fetchall()
+            row = cur.fetchone()
+            return dict(row) if row else None
+        return [dict(r) for r in cur.fetchall()]
     finally:
         conn.close()
 
@@ -87,6 +88,7 @@ def init_db():
         seller_card_owner TEXT,
         buyer_statement TEXT,
         seller_statement TEXT,
+        fee_payer TEXT DEFAULT 'buyer',
         created_at TEXT,
         updated_at TEXT
     )
@@ -233,7 +235,8 @@ def init_db():
         ("buyer_statement", "TEXT"),
         ("seller_statement", "TEXT"),
         ("profane_users", "TEXT DEFAULT ''"),
-        ("admin_payout_status", "TEXT DEFAULT 'pending'")
+        ("admin_payout_status", "TEXT DEFAULT 'pending'"),
+        ("fee_payer", "TEXT DEFAULT 'buyer'")
     ]:
         if col not in deal_cols:
             cur.execute(f"ALTER TABLE deals ADD COLUMN {col} {col_type}")
@@ -260,6 +263,7 @@ init_db()
 # ==================== FOYDALANUVCHILAR ====================
 def update_user_phone(user_id: int, phone: str):
     q("UPDATE users SET phone_number=? WHERE user_id=?", (phone, user_id), commit=True)
+
 def ensure_user(user_id: int, username: Optional[str], full_name: Optional[str], referred_by: Optional[int] = None):
     u = q("SELECT user_id FROM users WHERE user_id=?", (user_id,), one=True)
     now_s = datetime.now(TZ).isoformat()
@@ -272,8 +276,16 @@ def ensure_user(user_id: int, username: Optional[str], full_name: Optional[str],
     else:
         q("UPDATE users SET username=?, full_name=? WHERE user_id=?", (clean_un, full_name or "", user_id), commit=True)
 
-def get_user(user_id: int) -> Optional[sqlite3.Row]:
+def get_user(user_id: int) -> Optional[dict]:
     return q("SELECT * FROM users WHERE user_id=?", (user_id,), one=True)
+
+def get_user_by_username(username: str) -> Optional[dict]:
+    if not username:
+        return None
+    clean_un = username.lstrip("@").strip().lower()
+    if clean_un.isdigit():
+        return get_user(int(clean_un))
+    return q("SELECT * FROM users WHERE LOWER(username)=? LIMIT 1", (clean_un,), one=True)
 
 # ==================== QORA RO'YXAT / FIRIBGARLAR ====================
 def is_blacklisted(user_id: Optional[int] = None, username: Optional[str] = None) -> Tuple[bool, str]:
@@ -305,23 +317,24 @@ def remove_from_blacklist(blacklist_id: int):
         q("UPDATE users SET is_banned=0 WHERE user_id=?", (row["user_id"],), commit=True)
     q("DELETE FROM blacklist WHERE id=?", (blacklist_id,), commit=True)
 
-def get_all_blacklisted(limit: int = 20) -> List[sqlite3.Row]:
+def get_all_blacklisted(limit: int = 20) -> List[dict]:
     return q("SELECT * FROM blacklist ORDER BY id DESC LIMIT ?", (limit,))
 
 # ==================== SAVDOLAR (DEALS) ====================
 def create_deal(deal_id: str, buyer_id: int, buyer_username: str, seller_username: str,
-                title: str, amount: int, fee: int, total_to_pay: int, mode: str, payment_id: Optional[str]) -> str:
+                title: str, amount: int, fee: int, total_to_pay: int, mode: str, payment_id: Optional[str],
+                fee_payer: str = "buyer") -> str:
     now_s = datetime.now(TZ).isoformat()
     q("""
-    INSERT INTO deals (deal_id, buyer_id, buyer_username, seller_username, title, amount, fee, total_to_pay, mode, status, payment_id, payment_created_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting_payment', ?, ?, ?, ?)
-    """, (deal_id, buyer_id, buyer_username, seller_username, title, amount, fee, total_to_pay, mode, payment_id, now_s, now_s, now_s), commit=True)
+    INSERT INTO deals (deal_id, buyer_id, buyer_username, seller_username, title, amount, fee, total_to_pay, mode, status, payment_id, fee_payer, payment_created_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting_payment', ?, ?, ?, ?, ?)
+    """, (deal_id, buyer_id, buyer_username, seller_username, title, amount, fee, total_to_pay, mode, payment_id, fee_payer, now_s, now_s, now_s), commit=True)
     return deal_id
 
-def get_deal(deal_id: str) -> Optional[sqlite3.Row]:
+def get_deal(deal_id: str) -> Optional[dict]:
     return q("SELECT * FROM deals WHERE deal_id=?", (deal_id,), one=True)
 
-def get_active_deal_for_user(user_id: int) -> Optional[sqlite3.Row]:
+def get_active_deal_for_user(user_id: int) -> Optional[dict]:
     return q("SELECT * FROM deals WHERE buyer_id=? AND status IN ('created', 'waiting_payment', 'in_trade', 'goods_delivered', 'buyer_statement', 'seller_statement', 'buyer_confirmed', 'dispute') ORDER BY updated_at DESC LIMIT 1", (user_id,), one=True)
 
 def log_deal_message(deal_id: str, sender_id: int, sender_tag: str, role: str, text: str):
@@ -329,7 +342,7 @@ def log_deal_message(deal_id: str, sender_id: int, sender_tag: str, role: str, t
     q("INSERT INTO deal_messages (deal_id, sender_id, sender_tag, role, message_text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
       (deal_id, sender_id, sender_tag, role, text, now_s), commit=True)
 
-def get_deal_messages(deal_id: str, limit: int = 50) -> List[sqlite3.Row]:
+def get_deal_messages(deal_id: str, limit: int = 50) -> List[dict]:
     return q("SELECT * FROM deal_messages WHERE deal_id=? ORDER BY id ASC LIMIT ?", (deal_id, limit))
 
 # ==================== PUL YECHISH (WITHDRAWALS) ====================
@@ -340,7 +353,7 @@ def create_withdrawal(user_id: int, amount: int, card_number: str, card_owner: s
     VALUES (?, ?, ?, ?, 'pending', ?)
     """, (user_id, amount, card_number, card_owner, now_s), commit=True)
 
-def get_pending_withdrawals(limit: int = 10) -> List[sqlite3.Row]:
+def get_pending_withdrawals(limit: int = 10) -> List[dict]:
     return q("SELECT * FROM withdrawals WHERE status='pending' ORDER BY created_at ASC LIMIT ?", (limit,))
 
 def complete_withdrawal(withdrawal_id: int) -> bool:
@@ -360,7 +373,7 @@ def create_complaint(deal_id: str = "", complainant_id: int = 0, complainant_use
     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
     """, (deal_id or "", complainant_id, complainant_username or "", accused_id, accused_username or "", reason, deadline_s, now_s), commit=True)
 
-def get_user_complaints(user_id: int) -> List[sqlite3.Row]:
+def get_user_complaints(user_id: int) -> List[dict]:
     return q("SELECT * FROM complaints WHERE complainant_id=? ORDER BY id DESC", (user_id,))
 
 def withdraw_complaint(complaint_id: int) -> bool:
@@ -425,13 +438,90 @@ def add_user_channel(user_id: int, channel_id: str, title: str, username: str, l
         is_active=1
     """, (user_id, str(channel_id), title or "", username or "", link or "", now_s, now_s), commit=True)
 
-def get_user_channels(user_id: int) -> List[sqlite3.Row]:
+def get_user_channels(user_id: int) -> List[dict]:
     return q("SELECT * FROM user_channels WHERE user_id=? AND is_active=1 ORDER BY id DESC", (user_id,))
 
-def get_active_user_channels() -> List[sqlite3.Row]:
+def get_active_user_channels() -> List[dict]:
     return q("SELECT * FROM user_channels WHERE is_active=1")
 
 def update_channel_last_post(channel_id: str):
     now_s = datetime.now(TZ).isoformat()
     q("UPDATE user_channels SET last_post_at=?, total_posts=total_posts+1 WHERE channel_id=?", (now_s, str(channel_id)), commit=True)
+
+# ==================== TO'LIQ TIZIM ZAXIRASI (FULL SYSTEM BACKUP) ====================
+SYSTEM_BACKUP_TABLES = [
+    "users",
+    "deals",
+    "blacklist",
+    "complaints",
+    "referrals",
+    "withdrawals",
+    "mandatory_channels",
+    "deal_messages",
+    "ai_tickets",
+    "settings",
+    "user_channels"
+]
+
+def export_full_system_backup_json() -> bytes:
+    """Barcha 11 ta jadvalni to'liq o'qib, UTF-8 JSON bytes shaklida qaytaradi."""
+    payload = {
+        "version": "2.0",
+        "created_at": datetime.now(TZ).isoformat(),
+        "tables": {}
+    }
+    for tbl in SYSTEM_BACKUP_TABLES:
+        try:
+            rows = q(f"SELECT * FROM {tbl}")
+            payload["tables"][tbl] = rows
+        except Exception as e:
+            logger.warning(f"Zaxiralashda jadvalni o'qib bo'lmadi: {tbl} ({e})")
+            payload["tables"][tbl] = []
+
+    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+def import_full_system_backup_json(json_data: Any) -> Tuple[bool, dict]:
+    """Yuklangan JSON zaxira faylidan barcha 11 ta jadvalni bazaga to'liq tiklaydi."""
+    stats = {tbl: 0 for tbl in SYSTEM_BACKUP_TABLES}
+    try:
+        if isinstance(json_data, bytes):
+            json_data = json_data.decode("utf-8")
+        if isinstance(json_data, str):
+            payload = json.loads(json_data)
+        elif isinstance(json_data, dict):
+            payload = json_data
+        else:
+            return False, stats
+
+        tables_data = payload.get("tables", {})
+        if not tables_data and isinstance(payload, dict):
+            # To'g'ridan-to'g'ri jadval nomlari bilan kelgan bo'lsa
+            tables_data = {k: v for k, v in payload.items() if isinstance(v, list)}
+
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            for tbl in SYSTEM_BACKUP_TABLES:
+                rows = tables_data.get(tbl, [])
+                if not isinstance(rows, list) or not rows:
+                    continue
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    cols = list(row.keys())
+                    if not cols:
+                        continue
+                    placeholders = ", ".join(["?"] * len(cols))
+                    col_names = ", ".join(cols)
+                    values = [row[c] for c in cols]
+                    sql = f"INSERT OR REPLACE INTO {tbl} ({col_names}) VALUES ({placeholders})"
+                    cur.execute(sql, values)
+                    stats[tbl] += 1
+            conn.commit()
+            return True, stats
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.error(f"Tizim zaxirasini tiklashda xato: {e}")
+        return False, stats
 

@@ -437,21 +437,35 @@ async def verify_statement_with_ai_async(statement_text: str, role: str, deal_in
 def calculate_payout_details(deal: Dict[str, Any], buyer_completed_deals: int = 0) -> Dict[str, Any]:
     """
     Savdo yakunlanganda sotuvchiga o'tkazilishi kerak bo'lgan summani aniq hisoblaydi.
-    1-savdo bo'lsa: 0% komissiya.
-    Keyingi savdo bo'lsa: 10% komissiya (yoki bazadagi sozlama).
-    Sotuvchi oladigan sof summa = deal['amount'].
+    1-savdo bo'lsa: 0% komissiya (MUTLAQO BEPUL).
+    Keyingi savdo bo'lsa: komissiyani kim to'lashi (fee_payer: 'buyer', 'seller', 'half') inobatga olinadi.
     """
     amount = int(deal.get("amount", 0))
-    is_first = (buyer_completed_deals == 0)
-    fee_pct = 0 if is_first else 10
-    fee = 0 if is_first else int(amount * (fee_pct / 100.0))
-    total_paid = int(deal.get("total_to_pay") or (amount + fee))
-    net_to_seller = amount
+    fee = int(deal.get("fee", 0))
+    fee_payer = deal.get("fee_payer", "buyer")
+    is_first = (buyer_completed_deals == 0 or fee == 0)
+
+    if is_first or fee == 0:
+        fee_pct = 0
+        fee = 0
+        net_to_seller = amount
+    else:
+        fee_pct = round(fee / amount * 100) if amount > 0 else 0
+        if fee_payer == "seller":
+            net_to_seller = max(0, amount - fee)
+        elif fee_payer == "half":
+            half_fee = int(fee / 2)
+            net_to_seller = max(0, amount - (fee - half_fee))
+        else: # buyer
+            net_to_seller = amount
+
+    total_paid = int(deal.get("total_to_pay") or (amount + (fee if fee_payer == 'buyer' else 0)))
 
     return {
         "amount": amount,
         "fee": fee,
         "fee_pct": fee_pct,
+        "fee_payer": fee_payer,
         "total_paid": total_paid,
         "net_to_seller": net_to_seller,
         "is_first": is_first
